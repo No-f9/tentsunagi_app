@@ -397,16 +397,23 @@ input,textarea,select{-webkit-user-select:text;user-select:text}
   }
 
   // ================= 線のデータ =================
+  // 点は [x, y] の整数。ふつうの方眼は n×n。立体（りったい）は斜方眼で、
+  // 列 c（0〜ISO_C-1）・段 r（0〜ISO_R-1）のうち c+r が偶数の所に点がある。
+  // 斜方眼の隣どうしは (0,±2) と (±1,±1)。
+  const ISO_C = 9, ISO_R = 15;
   function key(a, b) {
     if (a[0] > b[0] || (a[0] === b[0] && a[1] > b[1])) [a, b] = [b, a];
     return a[0] + ',' + a[1] + '-' + b[0] + ',' + b[1];
   }
   const parse = k => k.split('-').map(p => p.split(',').map(Number));
   const gcd = (a, b) => (b ? gcd(b, a % b) : a);
-  function units(a, b) {               // 途中で通る点ごとに区切る
-    const dx = b[0] - a[0], dy = b[1] - a[1], g = gcd(Math.abs(dx), Math.abs(dy));
+  function units(a, b, iso) {          // 途中で通る点ごとに区切る
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    let g = gcd(Math.abs(dx), Math.abs(dy));
     if (!g) return [];
-    const sx = dx / g, sy = dy / g, out = [];
+    let sx = dx / g, sy = dy / g;
+    if (iso && (sx + sy) % 2) { sx *= 2; sy *= 2; g /= 2; }    // 斜方眼は c+r が偶数の点だけ
+    const out = [];
     for (let i = 0; i < g; i++) out.push(key([a[0] + sx * i, a[1] + sy * i], [a[0] + sx * (i + 1), a[1] + sy * (i + 1)]));
     return out;
   }
@@ -414,11 +421,22 @@ input,textarea,select{-webkit-user-select:text;user-select:text}
   const isKnight = k => { const [a, b] = parse(k); const dx = Math.abs(a[0] - b[0]), dy = Math.abs(a[1] - b[1]); return dx && dy && dx !== dy; };
   const setEq = (a, b) => a.size === b.size && [...a].every(k => b.has(k));
   const rand = n => Math.floor(Math.random() * n);
+  const pick = a => a[rand(a.length)];
 
-  function tf(p, mode, n) { return mode === 'flip' ? [p[0], n - 1 - p[1]] : mode === 'mirror' ? [n - 1 - p[0], p[1]] : p; }
-  function transform(segs, mode, n) {
+  // 盤面の点の一覧
+  function gridPts(n, iso) {
+    const out = [];
+    if (iso) { for (let r = 0; r < ISO_R; r++) for (let c = 0; c < ISO_C; c++) if ((c + r) % 2 === 0) out.push([c, r]); }
+    else for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) out.push([x, y]);
+    return out;
+  }
+  function tf(p, mode, n, iso) {
+    const W = iso ? ISO_C : n, H = iso ? ISO_R : n;
+    return mode === 'flip' ? [p[0], H - 1 - p[1]] : mode === 'mirror' ? [W - 1 - p[0], p[1]] : p;
+  }
+  function transform(segs, mode, n, iso) {
     const out = new Set();
-    for (const k of segs) { const [a, b] = parse(k); out.add(key(tf(a, mode, n), tf(b, mode, n))); }
+    for (const k of segs) { const [a, b] = parse(k); out.add(key(tf(a, mode, n, iso), tf(b, mode, n, iso))); }
     return out;
   }
   function canon(segs) {
@@ -429,84 +447,243 @@ input,textarea,select{-webkit-user-select:text;user-select:text}
   }
 
   // ================= レベル設計 =================
-  // 1〜5: 3×3（Lv4から斜め） / 6〜15: 5×5 斜め45度 / 16〜25: 5×5 それ以外の斜め / 26〜40: 7×7 / 41〜50: 7×7 立体図形
+  // 「線」は点から点へまっすぐ引く1本（長さは自由）。レベルが上がると
+  //   点の数（3×3 → 5×5 → 7×7）・線の本数・斜め（45度 → 横2縦1）・
+  //   線どうしの交差・中心で交わる線・斜方眼の立体 の順に難しくなる。
+  // min/max: 線の本数 / dirs: 使う向き / need: 必ず入れる斜め / prim: 四角・三角を組み合わせる割合
+  // cross: 点のない所で線が交わってよい数 / hub: 1点で交わる長い線の本数 / maxLen: 1本の長さの上限（点の間隔いくつ分か）
+  const LEVELS = [null,
+    { n: 3, min: 1, max: 1, dirs: 'hv', maxLen: 2 },                         // 1  まっすぐ1本
+    { n: 3, min: 2, max: 2, dirs: 'hv', maxLen: 2 },                         // 2
+    { n: 3, min: 2, max: 3, dirs: 'hv', maxLen: 2 },                         // 3
+    { n: 3, min: 1, max: 2, dirs: 'd45', need: 'diag', maxLen: 2 },          // 4  ななめ登場
+    { n: 3, min: 3, max: 3, dirs: 'd45', need: 'diag', maxLen: 2 },          // 5
+    { n: 5, min: 2, max: 2, dirs: 'hv' },                                    // 6  5×5
+    { n: 5, min: 3, max: 3, dirs: 'hv', prim: 0.3 },                         // 7
+    { n: 5, min: 2, max: 3, dirs: 'd45', need: 'diag' },                     // 8
+    { n: 5, min: 3, max: 4, dirs: 'd45', need: 'diag' },                     // 9
+    { n: 5, min: 4, max: 4, dirs: 'd45', need: 'diag', prim: 0.3 },          // 10
+    { n: 5, min: 4, max: 5, dirs: 'd45', need: 'diag', prim: 0.3 },          // 11
+    { n: 5, min: 5, max: 5, dirs: 'd45', need: 'diag', prim: 0.35 },         // 12
+    { n: 5, min: 5, max: 6, dirs: 'd45', need: 'diag', prim: 0.35 },         // 13
+    { n: 5, min: 6, max: 6, dirs: 'd45', need: 'diag', prim: 0.4 },          // 14 （写真のLv14くらい）
+    { n: 5, min: 6, max: 7, dirs: 'd45', need: 'diag', prim: 0.4 },          // 15
+    { n: 5, min: 4, max: 5, dirs: 'all', need: 'knight' },                   // 16 横2縦1の斜め
+    { n: 5, min: 5, max: 6, dirs: 'all', need: 'knight', prim: 0.3 },        // 17
+    { n: 5, min: 6, max: 6, dirs: 'all', need: 'knight', prim: 0.35 },       // 18
+    { n: 5, min: 6, max: 7, dirs: 'all', need: 'knight', prim: 0.4 },        // 19
+    { n: 5, min: 7, max: 8, dirs: 'all', need: 'knight', prim: 0.4 },        // 20
+    { n: 7, min: 6, max: 7, dirs: 'd45', need: 'diag', prim: 0.4 },          // 21 7×7
+    { n: 7, min: 7, max: 8, dirs: 'all', need: 'knight', prim: 0.45 },       // 22
+    { n: 7, min: 9, max: 10, dirs: 'all', need: 'knight', prim: 0.5, cross: 2 },   // 23 （写真のLv23くらい）
+    { n: 7, min: 9, max: 11, dirs: 'all', need: 'knight', prim: 0.5, cross: 2 },   // 24
+    { n: 7, min: 10, max: 11, dirs: 'all', need: 'knight', prim: 0.5, cross: 3 },  // 25
+    { n: 7, min: 10, max: 12, dirs: 'all', need: 'knight', prim: 0.5, cross: 3 },  // 26
+    { n: 7, min: 11, max: 12, dirs: 'all', need: 'knight', prim: 0.5, cross: 3 },  // 27
+    { n: 7, min: 11, max: 13, dirs: 'all', need: 'knight', prim: 0.5, cross: 4 },  // 28
+    { n: 7, min: 12, max: 13, dirs: 'all', need: 'knight', prim: 0.5, cross: 4 },  // 29
+    { n: 7, min: 12, max: 14, dirs: 'all', need: 'knight', prim: 0.5, cross: 5 },  // 30
+    { n: 7, min: 7, max: 8, dirs: 'd45', hub: 3, prim: 0.4, cross: 3 },             // 31 中心で交わる線
+    { n: 7, min: 8, max: 9, dirs: 'all', hub: 3, prim: 0.4, cross: 3 },            // 32
+    { n: 7, min: 9, max: 10, dirs: 'all', hub: 3, prim: 0.4, cross: 3 },           // 33
+    { n: 7, min: 9, max: 11, dirs: 'all', hub: 4, prim: 0.4, cross: 4 },           // 34
+    { n: 7, min: 10, max: 11, dirs: 'all', hub: 4, prim: 0.4, cross: 4 },           // 35
+    { n: 7, min: 10, max: 12, dirs: 'all', hub: 4, prim: 0.4, cross: 5 },           // 36 （写真のLv36くらい）
+    { n: 7, min: 11, max: 13, dirs: 'all', hub: 5, prim: 0.4, cross: 6 },           // 37
+    { n: 7, min: 12, max: 14, dirs: 'all', hub: 5, prim: 0.4, cross: 6 },           // 38
+  ];
+  // 39〜50: 斜方眼の立体（積み木）。つみきの数が増えていく
+  const CUBES = { 39: [2, 3], 40: [3, 3], 41: [3, 4], 42: [4, 4], 43: [4, 5], 44: [5, 5],
+                  45: [5, 6], 46: [6, 6], 47: [6, 7], 48: [7, 8], 49: [8, 9], 50: [9, 11] };
   function cfg(lv) {
-    if (lv <= 5) return [null,
-      { n: 3, min: 2, max: 3, dirs: 'hv' },
-      { n: 3, min: 3, max: 4, dirs: 'hv' },
-      { n: 3, min: 3, max: 5, dirs: 'hv' },
-      { n: 3, min: 3, max: 4, dirs: 'd45', need: 'diag' },
-      { n: 3, min: 4, max: 5, dirs: 'd45', need: 'diag' }][lv];
-    if (lv <= 15) { const min = 4 + Math.floor((lv - 6) * 4 / 9); return { n: 5, min, max: Math.min(10, min + 2), dirs: 'd45' }; }
-    if (lv <= 25) { const min = 8 + Math.floor((lv - 16) * 4 / 9); return { n: 5, min, max: Math.min(14, min + 2), dirs: 'all', need: 'knight' }; }
-    if (lv <= 40) { const min = 10 + Math.floor((lv - 26) * 8 / 14); return { n: 7, min, max: Math.min(20, min + 2), dirs: 'all' }; }
-    return { n: 7, solid: true, lv };
+    if (lv <= 38) return LEVELS[lv];
+    const [lo, hi] = CUBES[lv];
+    return { n: ISO_C, iso: true, solid: true, cubes: [lo, hi] };
   }
-  const HV = [[1,0],[-1,0],[0,1],[0,-1]], DG = [[1,1],[-1,-1],[1,-1],[-1,1]];
-  const KN = [[2,1],[-2,-1],[2,-1],[-2,1],[1,2],[-1,-2],[1,-2],[-1,2]];
+  const HV = [[1,0],[0,1]], DG = [[1,1],[1,-1]], KN = [[2,1],[2,-1],[1,2],[1,-2]];
   const dirsFor = t => (t === 'hv' ? HV : t === 'd45' ? HV.concat(DG) : HV.concat(DG, KN));
 
-  function walk(c) {                    // つながった一筆書き風の図形（ときどき枝分かれ）
-    const n = c.n, ds = dirsFor(c.dirs), len = c.min + rand(c.max - c.min + 1);
-    const segs = new Set();
-    let cur = [rand(n), rand(n)], prev = null, stuck = 0;
-    const pts = [cur];
-    while (segs.size < len && stuck < 150) {
-      if (segs.size && Math.random() < 0.2) { cur = pts[rand(pts.length)]; prev = null; }
-      const d = prev && Math.random() < 0.4 ? prev : ds[rand(ds.length)];
-      const nx = [cur[0] + d[0], cur[1] + d[1]];
-      if (nx[0] < 0 || nx[1] < 0 || nx[0] >= n || nx[1] >= n) { stuck++; prev = null; continue; }
-      const k = key(cur, nx);
-      if (segs.has(k)) { stuck++; prev = null; continue; }
-      segs.add(k); pts.push(nx); cur = nx; prev = d;
-    }
-    return segs.size >= len ? segs : null;
+  // 2本の線が、どちらの端でもない所で交わるか
+  function crosses(a, b, c, d) {
+    const o = (p, q, r) => Math.sign((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]));
+    const o1 = o(a, b, c), o2 = o(a, b, d), o3 = o(c, d, a), o4 = o(c, d, b);
+    return o1 * o2 < 0 && o3 * o4 < 0;
   }
 
-  function solid(lv) {                  // 立体図形（直方体・階段）を斜め上から見た形
-    let lines;
-    if (lv >= 48 && Math.random() < 0.5) {
-      const u = 1 + rand(2);
-      const A = [0, 2*u+1], B = [2*u, 2*u+1], C = [2*u, 1], D = [u, 1], E = [u, u+1], F = [0, u+1];
-      const D2 = [u+1, 0], C2 = [2*u+1, 0], B2 = [2*u+1, 2*u], F2 = [1, u];
-      lines = [[A,B],[B,C],[C,D],[D,E],[E,F],[F,A],[D,D2],[C,C2],[D2,C2],[C2,B2],[B,B2],[F,F2]];
-      if (u > 1) lines.push([F2, [u, u]]);
-    } else {
-      const big = lv >= 45;
-      const d = big ? 1 + rand(2) : 1;
-      const w = Math.min(6 - d, 1 + rand(big ? 3 : 2)), h = Math.min(6 - d, 1 + rand(big ? 3 : 2));
-      lines = [[[0,d],[w,d]],[[w,d],[w,d+h]],[[w,d+h],[0,d+h]],[[0,d+h],[0,d]],
-               [[d,0],[w+d,0]],[[w+d,0],[w+d,h]],
-               [[0,d],[d,0]],[[w,d],[w+d,0]],[[w,d+h],[w+d,h]]];
+  // 平面の図形：つながった線を1本ずつ足していく（ときどき四角・三角をまとめて足す）
+  function shape(c) {
+    const n = c.n, ds = dirsFor(c.dirs), target = c.min + rand(c.max - c.min + 1);
+    const maxLen = c.maxLen || n - 1;
+    const segs = new Set(), on = new Map();             // on: 図形の上にある点
+    let strokes = 0, nCross = 0;
+    const inside = p => p[0] >= 0 && p[1] >= 0 && p[0] < n && p[1] < n;
+    const mark = p => on.set(p[0] + ',' + p[1], p);
+    const ang = (o, p) => Math.atan2(p[1] - o[1], p[0] - o[0]);
+    function fits(us) {
+      if (!us.every(k => !segs.has(k))) return false;
+      let add = 0;
+      for (const k of us) {
+        const [a, b] = parse(k);
+        for (const s of segs) {
+          const [p, q] = parse(s);
+          if (crosses(a, b, p, q)) add++;
+          // 同じ点から出る線どうしが近すぎる（見分けにくい）ものは使わない
+          for (const [o, x] of [[a, b], [b, a]]) for (const [o2, y] of [[p, q], [q, p]]) {
+            if (!same(o, o2)) continue;
+            let d = Math.abs(ang(o, x) - ang(o, y)); if (d > Math.PI) d = 2 * Math.PI - d;
+            if (d < 0.44) return false;                  // 約25度
+          }
+        }
+      }
+      if (nCross + add > (c.cross || 0)) return false;
+      nCross += add;                                     // fits が true のときは必ず足すので、ここで数える
+      return true;
     }
-    let mx = 0, my = 0;
-    lines.forEach(l => l.forEach(p => { mx = Math.max(mx, p[0]); my = Math.max(my, p[1]); }));
-    const fx = Math.random() < 0.5, ox = rand(7 - mx), oy = rand(7 - my);
-    const t = p => [(fx ? mx - p[0] : p[0]) + ox, p[1] + oy];
-    const segs = new Set();
-    lines.forEach(([a, b]) => units(t(a), t(b)).forEach(k => segs.add(k)));
-    return segs;
+    function addStroke(a, b) {
+      const us = units(a, b);
+      if (!us.length || !fits(us)) return false;
+      us.forEach(k => { segs.add(k); parse(k).forEach(mark); });
+      strokes++;
+      return true;
+    }
+    function tryLine(from) {
+      for (let t = 0; t < 30; t++) {
+        const d = pick(ds), s = Math.random() < 0.5 ? 1 : -1;
+        const [ux, uy] = [d[0] * s, d[1] * s];
+        const unitLen = Math.max(Math.abs(ux), Math.abs(uy));
+        const steps = 1 + rand(Math.max(1, Math.floor(maxLen / unitLen)));
+        const to = [from[0] + ux * steps, from[1] + uy * steps];
+        if (!inside(to)) continue;
+        if (addStroke(from, to)) return true;
+      }
+      return false;
+    }
+    function tryPrim(from) {                          // 四角か三角を、図形の上の点にくっつけて足す
+      for (let t = 0; t < 20; t++) {
+        const w = 1 + rand(Math.min(3, n - 1)), h = 1 + rand(Math.min(3, n - 1));
+        let poly;
+        const kind = rand(c.dirs === 'hv' ? 1 : 4);
+        if (kind === 0) poly = [[0,0],[w,0],[w,h],[0,h]];                      // 長方形
+        else if (kind === 1) poly = [[0,0],[w,0],[0,h]];                       // 直角三角形
+        else if (kind === 2) { const m = 1 + rand(2); poly = [[0,h],[2*m,h],[m,h-m]]; }   // 山形の三角
+        else poly = [[0,0],[w,0],[w+1,h],[1,h]];                               // 平行四辺形
+        if (Math.random() < 0.5) poly = poly.map(([x, y]) => [-x, y]);
+        if (Math.random() < 0.5) poly = poly.map(([x, y]) => [x, -y]);
+        const v = pick(poly), off = [from[0] - v[0], from[1] - v[1]];
+        const P = poly.map(([x, y]) => [x + off[0], y + off[1]]);
+        if (!P.every(inside)) continue;
+        const edges = P.map((p, i) => [p, P[(i + 1) % P.length]]);
+        if (!edges.every(([a, b]) => allowedDir(a, b))) continue;
+        const us = edges.flatMap(([a, b]) => units(a, b));
+        if (new Set(us).size !== us.length || !fits(us)) continue;
+        us.forEach(k => { segs.add(k); parse(k).forEach(mark); });
+        strokes += edges.length;
+        return true;
+      }
+      return false;
+    }
+    function allowedDir(a, b) {
+      const dx = b[0] - a[0], dy = b[1] - a[1], g = gcd(Math.abs(dx), Math.abs(dy));
+      return ds.some(d => (d[0] === dx / g && d[1] === dy / g) || (d[0] === -dx / g && d[1] === -dy / g));
+    }
+    // 中心で交わる長い線（Lv31〜）
+    if (c.hub) {
+      const h = [Math.floor(n / 2) + rand(3) - 1, Math.floor(n / 2) + rand(3) - 1];
+      const used = new Set();
+      for (let t = 0; t < 60 && strokes < c.hub; t++) {
+        const d = pick(ds), id = d.join();
+        if (used.has(id)) continue;
+        let a = h, b = h, ka = 1 + rand(3), kb = 1 + rand(3);
+        while (ka-- && inside([a[0] - d[0], a[1] - d[1]])) a = [a[0] - d[0], a[1] - d[1]];
+        while (kb-- && inside([b[0] + d[0], b[1] + d[1]])) b = [b[0] + d[0], b[1] + d[1]];
+        if (same(a, h) || same(b, h)) continue;
+        if (addStroke(a, b)) used.add(id);
+      }
+    } else {
+      const start = [rand(n), rand(n)];
+      if (!(c.prim && Math.random() < c.prim && tryPrim(start))) tryLine(start);
+    }
+    for (let t = 0; t < 200 && strokes < target; t++) {
+      const from = pick([...on.values()]);
+      if (c.prim && target - strokes >= 3 && Math.random() < c.prim) { if (tryPrim(from)) continue; }
+      tryLine(from);
+    }
+    return strokes >= c.min && strokes <= c.max ? segs : null;
+  }
+  const same = (a, b) => !!a && !!b && a[0] === b[0] && a[1] === b[1];
+
+  // 立体：つみき（1辺1の立方体）を斜め上から見た形を、斜方眼に描く
+  // 3次元 (x,y,z) → 斜方眼 (c,r) = (c0 + x - y, r0 + x + y - 2z)。見る向きは (1,1,1) 側から。
+  function solid(c) {
+    const want = c.cubes[0] + rand(c.cubes[1] - c.cubes[0] + 1);
+    const S = 3, Hmax = 3, hgt = Array.from({ length: S }, () => Array(S).fill(0));
+    hgt[rand(S)][rand(S)] = 1;
+    let count = 1;
+    for (let t = 0; t < 300 && count < want; t++) {
+      const x = rand(S), y = rand(S);
+      const nb = hgt[x][y] > 0 || [[1,0],[-1,0],[0,1],[0,-1]].some(([dx, dy]) => hgt[x + dx] && hgt[x + dx][y + dy] > 0);
+      if (!nb || hgt[x][y] >= Hmax) continue;
+      if (hgt[x][y] >= 1 && Math.random() < 0.35) continue;        // 横に広がりやすく
+      hgt[x][y]++; count++;
+    }
+    const cubes = [];
+    for (let x = 0; x < S; x++) for (let y = 0; y < S; y++) for (let z = 0; z < hgt[x][y]; z++) cubes.push([x, y, z]);
+    // 画面のある位置に見える面（どのつみきの、どの面か）
+    function label(cc, rr) {
+      const px = (cc + rr) / 2, py = (rr - cc) / 2;           // z=0 の点。ここから (1,1,1) 方向へ進む
+      let best = -1, bt = -1e9;
+      cubes.forEach(([x, y, z], i) => {
+        let t = z + 1, ax = px + t, ay = py + t;               // 上の面
+        if (ax > x && ax < x + 1 && ay > y && ay < y + 1 && t > bt) { bt = t; best = i * 3; }
+        t = x + 1 - px; ay = py + t; let az = t;               // 右前の面
+        if (ay > y && ay < y + 1 && az > z && az < z + 1 && t > bt) { bt = t; best = i * 3 + 1; }
+        t = y + 1 - py; ax = px + t; az = t;                   // 左前の面
+        if (ax > x && ax < x + 1 && az > z && az < z + 1 && t > bt) { bt = t; best = i * 3 + 2; }
+      });
+      return best;
+    }
+    const NB = [[0,2],[0,-2],[1,1],[1,-1],[-1,1],[-1,-1]];
+    const segs = new Set(), O = 10;                          // 線のデータは負の数を使えないので O ずらして持つ
+    for (let cc = -4; cc <= 4; cc++) for (let rr = -8; rr <= 8; rr++) {
+      if ((cc + rr) % 2) continue;
+      for (const [dx, dy] of NB) {
+        if (dx < 0 || (dx === 0 && dy < 0)) continue;          // 同じ辺は1回だけ
+        const b = [cc + dx, rr + dy];
+        const third = NB.map(([ex, ey]) => [cc + ex, rr + ey]).filter(p => NB.some(([fx, fy]) => p[0] === b[0] + fx && p[1] === b[1] + fy));
+        const [l1, l2] = third.map(p => label((cc + b[0] + p[0]) / 3, (rr + b[1] + p[1]) / 3));
+        if (l1 !== l2) segs.add(key([cc + O, rr + O], [b[0] + O, b[1] + O]));
+      }
+    }
+    // 盤のまん中あたりに置く
+    const ps = [...segs].flatMap(parse);
+    const minC = Math.min(...ps.map(p => p[0])), maxC = Math.max(...ps.map(p => p[0]));
+    const minR = Math.min(...ps.map(p => p[1])), maxR = Math.max(...ps.map(p => p[1]));
+    let oc = Math.floor((ISO_C - 1 - (maxC - minC)) / 2) - minC, or = Math.floor((ISO_R - 1 - (maxR - minR)) / 2) - minR;
+    if ((oc + or) % 2) or += (maxR + or < ISO_R - 1) ? 1 : -1;
+    const out = new Set();
+    for (const k of segs) { const [a, b] = parse(k); out.add(key([a[0] + oc, a[1] + or], [b[0] + oc, b[1] + or])); }
+    return out;
   }
 
   let recent = [];
   function makeProblem(lv, mode) {
-    const c = cfg(lv);
+    const c = cfg(lv), iso = !!c.iso;
     let last = null;
-    for (let i = 0; i < 400; i++) {
-      const segs = c.solid ? solid(lv) : walk(c);
-      if (!segs) continue;
+    for (let i = 0; i < 600; i++) {
+      const segs = c.solid ? solid(c) : shape(c);
+      if (!segs || !segs.size) continue;
       last = segs;
       if (c.need === 'diag' && ![...segs].some(isDiag)) continue;
       if (c.need === 'knight' && ![...segs].some(isKnight)) continue;
-      const ans = transform(segs, mode, c.n);
+      const ans = transform(segs, mode, c.n, iso);
       if (mode !== 'normal' && setEq(ans, segs)) continue;          // 反転しても同じ形は練習にならない
       const sig = mode + ':' + canon(segs);
-      if (recent.slice(c.solid ? -6 : -20).includes(sig) && i < 300) continue;   // 直前の問題と同じ形は出さない（立体は形の種類が少ないので直前6問）
+      if (recent.slice(lv <= 2 ? -3 : lv <= 40 && c.iso ? -5 : -20).includes(sig) && i < 400) continue;   // 直前の問題と同じ形は出さない（形の種類が少ないLv1・2・39・40は直前の数問だけ）
       recent.push(sig); if (recent.length > 20) recent.shift();
-      return { n: c.n, lv, mode, dirs: c.dirs || 'd45', sample: segs, answer: ans };
+      return { n: c.n, lv, mode, iso, dirs: iso ? 'iso' : c.dirs, sample: segs, answer: ans };
     }
     const segs = last || new Set([key([0, 0], [1, 0])]);
-    return { n: c.n, lv, mode, dirs: c.dirs || 'd45', sample: segs, answer: transform(segs, mode, c.n) };
+    return { n: c.n, lv, mode, iso, dirs: iso ? 'iso' : c.dirs, sample: segs, answer: transform(segs, mode, c.n, iso) };
   }
 
   // ================= 記録 =================
@@ -642,13 +819,19 @@ input,textarea,select{-webkit-user-select:text;user-select:text}
   let user = new Set(), hist = [], mode = 'draw', judged = null, pending = null, stroke = null, erasing = null, preview = null, busy = false;
 
   const N = () => prob.n;
-  const step = () => (100 - 2 * PAD) / (N() - 1);
+  const ISO_U = (100 - 2 * PAD) / Math.max((ISO_C - 1) * Math.sqrt(3) / 2, (ISO_R - 1) / 2);
+  const step = () => (prob.iso ? ISO_U : (100 - 2 * PAD) / (N() - 1));   // 隣の点までの距離
   const pos = i => PAD + i * step();
+  function P(p) {                                    // 点 → 画面の位置（0〜100）
+    if (!prob.iso) return [pos(p[0]), pos(p[1])];
+    const w = (ISO_C - 1) * Math.sqrt(3) / 2 * ISO_U, h = (ISO_R - 1) / 2 * ISO_U;
+    return [50 - w / 2 + p[0] * Math.sqrt(3) / 2 * ISO_U, 50 - h / 2 + p[1] / 2 * ISO_U];
+  }
+  const PTS = () => gridPts(prob.n, prob.iso);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
   const dotR = () => clamp(step() * 0.1, 1.4, 3.6);
   const lw = () => clamp(step() * 0.095, 1.7, 3.4);
   const snapR = () => step() * (prob.dirs === 'all' ? 0.3 : 0.42);   // 斜め(2:1)のある問題は吸い付きを弱く
-  const same = (a, b) => !!a && !!b && a[0] === b[0] && a[1] === b[1];
 
   function startSession(src, opt = {}) {
     unlockAudio();
@@ -661,7 +844,7 @@ input,textarea,select{-webkit-user-select:text;user-select:text}
       if (!st.drill.length) { show('home'); return; }
       const it = st.drill[0];
       const sample = new Set(it.segs);
-      prob = { n: it.n, lv: it.lv, mode: it.mode, dirs: it.dirs || 'd45', sample, answer: transform(sample, it.mode, it.n), drillId: it.id };
+      prob = { n: it.n, lv: it.lv, mode: it.mode, iso: !!it.iso, dirs: it.dirs || 'd45', sample, answer: transform(sample, it.mode, it.n, !!it.iso), drillId: it.id };
     } else {
       const lv = session.src === 'review' ? session.lv : st.modes[session.mode].lv;
       prob = makeProblem(lv, session.mode);
@@ -691,13 +874,14 @@ input,textarea,select{-webkit-user-select:text;user-select:text}
 
   function linesSVG(keys, attrs) {
     return keys.map(k => { const [a, b] = parse(k);
-      return `<line x1="${pos(a[0])}" y1="${pos(a[1])}" x2="${pos(b[0])}" y2="${pos(b[1])}" ${attrs}/>`; }).join('');
+      const [x1, y1] = P(a), [x2, y2] = P(b);
+      return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" ${attrs}/>`; }).join('');
   }
   function dotsSVG(r, hl) {
     let s = '';
-    for (let y = 0; y < N(); y++) for (let x = 0; x < N(); x++) {
-      const on = hl && hl[0] === x && hl[1] === y;
-      s += `<circle cx="${pos(x)}" cy="${pos(y)}" r="${on ? r * 1.9 : r}" fill="${on ? 'var(--accent)' : 'var(--dot)'}"/>`;
+    for (const p of PTS()) {
+      const on = same(hl, p), [cx, cy] = P(p);
+      s += `<circle cx="${cx}" cy="${cy}" r="${on ? r * 1.9 : r}" fill="${on ? 'var(--accent)' : 'var(--dot)'}"/>`;
     }
     return s;
   }
@@ -713,7 +897,7 @@ input,textarea,select{-webkit-user-select:text;user-select:text}
     } else s += linesSVG([...user], inkLine());
     if (preview) {
       const [a, p] = preview;
-      s += `<line x1="${pos(a[0])}" y1="${pos(a[1])}" x2="${p[0]}" y2="${p[1]}" stroke="var(--accent)" stroke-width="${lw()}" stroke-linecap="round" opacity=".55"/>`;
+      s += `<line x1="${P(a)[0]}" y1="${P(a)[1]}" x2="${p[0]}" y2="${p[1]}" stroke="var(--accent)" stroke-width="${lw()}" stroke-linecap="round" opacity=".55"/>`;
     }
     s += dotsSVG(dotR(), pending || (stroke && stroke.from));
     svgA.innerHTML = s;
@@ -778,7 +962,7 @@ input,textarea,select{-webkit-user-select:text;user-select:text}
   function addDrill() {
     const sig = prob.mode + ':' + canon(prob.sample);
     if (st.drill.some(d => d.sig === sig)) return;
-    st.drill.push({ id: Date.now().toString(36) + rand(1e6).toString(36), sig, mode: prob.mode, lv: prob.lv, n: prob.n, dirs: prob.dirs, segs: [...prob.sample] });
+    st.drill.push({ id: Date.now().toString(36) + rand(1e6).toString(36), sig, mode: prob.mode, lv: prob.lv, n: prob.n, iso: prob.iso, dirs: prob.dirs, segs: [...prob.sample] });
     if (st.drill.length > 50) st.drill.shift();
   }
 
@@ -862,15 +1046,15 @@ input,textarea,select{-webkit-user-select:text;user-select:text}
   }
   function nearest(p) {
     let best = null, bd = 1e9;
-    for (let y = 0; y < N(); y++) for (let x = 0; x < N(); x++) {
-      const d = Math.hypot(pos(x) - p[0], pos(y) - p[1]);
-      if (d < bd) { bd = d; best = [x, y]; }
+    for (const q of PTS()) {
+      const [qx, qy] = P(q), d = Math.hypot(qx - p[0], qy - p[1]);
+      if (d < bd) { bd = d; best = q; }
     }
     return bd <= snapR() ? best : null;
   }
-  function addLine(a, b, bucket) { for (const k of units(a, b)) if (!user.has(k)) { user.add(k); bucket.push(k); } }
+  function addLine(a, b, bucket) { for (const k of units(a, b, prob.iso)) if (!user.has(k)) { user.add(k); bucket.push(k); } }
   function distSeg(p, a, b) {
-    const ax = pos(a[0]), ay = pos(a[1]), bx = pos(b[0]), by = pos(b[1]), dx = bx - ax, dy = by - ay;
+    const [ax, ay] = P(a), [bx, by] = P(b), dx = bx - ax, dy = by - ay;
     const t = clamp(((p[0] - ax) * dx + (p[1] - ay) * dy) / (dx * dx + dy * dy), 0, 1);
     return Math.hypot(p[0] - ax - t * dx, p[1] - ay - t * dy);
   }
@@ -958,7 +1142,7 @@ input,textarea,select{-webkit-user-select:text;user-select:text}
     let s = '<div class="lvgrid">';
     for (let lv = 1; lv <= top; lv++) {
       const g = cfg(lv);
-      s += `<button class="lvbtn" data-lv="${lv}"><span>${ANIMALS[(lv - 1) % ANIMALS.length]}</span>レベル${lv}<small>${g.n}×${g.n}${g.solid ? ' りったい' : ''}</small></button>`;
+      s += `<button class="lvbtn" data-lv="${lv}"><span>${ANIMALS[(lv - 1) % ANIMALS.length]}</span>レベル${lv}<small>${g.iso ? 'りったい' : g.n + '×' + g.n}</small></button>`;
     }
     $('reviewBody').innerHTML = s + '</div>';
   }
